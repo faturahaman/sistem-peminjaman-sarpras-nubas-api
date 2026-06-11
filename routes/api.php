@@ -48,6 +48,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('items/{item}/units', [UnitsController::class, 'index']);
     Route::post('items/{item}/units', [UnitsController::class, 'store']);
     Route::get('units/{unit}/qr', [UnitsController::class, 'showQr']);
+    Route::patch('units/{unit}', [UnitsController::class, 'update']);
     Route::delete('units/{unit}', [UnitsController::class, 'destroy']);
 
     // Transactions — export MUST be before {transaction} to avoid route conflict

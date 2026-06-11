@@ -54,8 +54,8 @@ class ItemsController extends Controller
 
         if ($request->hasFile('photo')) {
             // Delete old photo if exists
-            if ($item->photo) {
-                Storage::disk('public')->delete($item->photo);
+            if ($item->getRawOriginal('photo')) {
+                Storage::disk('public')->delete($item->getRawOriginal('photo'));
             }
             $data['photo'] = $request->file('photo')->store('items', 'public');
         }
@@ -77,8 +77,8 @@ class ItemsController extends Controller
         }
 
         // Delete photo if exists
-        if ($item->photo) {
-            Storage::disk('public')->delete($item->photo);
+        if ($item->getRawOriginal('photo')) {
+            Storage::disk('public')->delete($item->getRawOriginal('photo'));
         }
 
         // Delete all available units then the item

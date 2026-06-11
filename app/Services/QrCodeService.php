@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Item;
 use App\Models\Unit;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -46,6 +47,8 @@ class QrCodeService
      * Bulk-create $jumlah units for the given item inside a DB transaction.
      *
      * Sequence numbers continue from the current unit count for that item.
+     * Each unit gets a default name in the format: {nama_barang}({nomor_urut})
+     * Example: Proyektor(1), Proyektor(2), ...
      *
      * @return Collection<int, Unit>
      */
@@ -53,6 +56,7 @@ class QrCodeService
     {
         return DB::transaction(function () use ($itemId, $jumlah) {
             $existingCount = Unit::where('item_id', $itemId)->count();
+            $itemName      = Item::findOrFail($itemId)->name;
             $units         = collect();
 
             for ($i = 0; $i < $jumlah; $i++) {
@@ -61,6 +65,7 @@ class QrCodeService
 
                 $unit = Unit::create([
                     'item_id' => $itemId,
+                    'name'    => "{$itemName}({$sequence})",
                     'qr_code' => $qrCode,
                     'status'  => 'available',
                 ]);

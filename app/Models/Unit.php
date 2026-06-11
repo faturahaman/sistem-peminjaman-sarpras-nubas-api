@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Unit extends Model
 {
     use HasFactory;
-    protected $fillable = ['item_id', 'qr_code', 'status'];
+    protected $fillable = ['item_id', 'name', 'qr_code', 'status'];
 
     protected $casts = [
         'status' => 'string',

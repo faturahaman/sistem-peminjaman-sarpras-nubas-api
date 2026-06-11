@@ -27,10 +27,11 @@ class ScanController extends Controller
 
         return response()->json([
             'data' => [
-                'unit_id' => $unit->id,
-                'qr_code' => $unit->qr_code,
-                'status'  => $unit->status,
-                'item'    => $unit->item,
+                'unit_id'   => $unit->id,
+                'qr_code'   => $unit->qr_code,
+                'unit_name' => $unit->name,
+                'status'    => $unit->status,
+                'item'      => $unit->item,
             ],
         ]);
     }
@@ -65,6 +66,7 @@ class ScanController extends Controller
             'data' => [
                 'unit_id'              => $unit->id,
                 'qr_code'              => $unit->qr_code,
+                'unit_name'            => $unit->name,
                 'transaction_detail_id' => $detail->id,
                 'status'               => $detail->status,
             ],

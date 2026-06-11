@@ -45,12 +45,18 @@ class RekapExport implements FromCollection, WithHeadings, WithStyles, WithColum
                     ->unique()
                     ->implode(', ');
 
+                $units = $tx->details
+                    ->map(fn ($d) => ($d->unit?->name ?? $d->unit?->qr_code ?? '-') . ' (' . ($d->unit?->item?->name ?? '-') . ')')
+                    ->filter()
+                    ->implode(', ');
+
                 return [
                     'id'          => $tx->id,
                     'student'     => $tx->student?->name ?? '-',
                     'nis'         => $tx->student?->nis ?? '-',
                     'class'       => ($tx->student?->class?->class ?? '') . ' ' . ($tx->student?->class?->major ?? ''),
                     'barang'      => $barang ?: '-',
+                    'units'       => $units ?: '-',
                     'borrow_time' => $borrowTime?->format('d/m/Y H:i') ?? '-',
                     'return_time' => $returnTime?->format('d/m/Y H:i') ?? '-',
                     'durasi'      => $durasi,
@@ -69,6 +75,7 @@ class RekapExport implements FromCollection, WithHeadings, WithStyles, WithColum
             'NIS',
             'Kelas',
             'Barang',
+            'Detail Unit',
             'Waktu Pinjam',
             'Waktu Kembali',
             'Durasi',
@@ -85,13 +92,14 @@ class RekapExport implements FromCollection, WithHeadings, WithStyles, WithColum
             'B' => 22,
             'C' => 14,
             'D' => 18,
-            'E' => 30,
-            'F' => 18,
+            'E' => 28,
+            'F' => 40,
             'G' => 18,
-            'H' => 16,
-            'I' => 14,
-            'J' => 28,
-            'K' => 20,
+            'H' => 18,
+            'I' => 16,
+            'J' => 14,
+            'K' => 28,
+            'L' => 20,
         ];
     }
 
