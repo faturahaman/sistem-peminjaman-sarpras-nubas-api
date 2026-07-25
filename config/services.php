@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'guru_siswa' => [
+        'url' => env('GURU_SISWA_API_URL', 'http://127.0.0.1:8001'),
+        'token' => env('GURU_SISWA_API_TOKEN'),
+    ],
+
 ];

@@ -41,6 +41,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('students/{student}', [StudentController::class, 'update']);
     Route::delete('students/{student}', [StudentController::class, 'destroy']);
 
+    // Sync Master Data
+    Route::post('sync', [\App\Http\Controllers\SyncController::class, 'sync']);
+
     // Items
     Route::apiResource('items', ItemsController::class);
 
