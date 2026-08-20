@@ -257,19 +257,23 @@ class MasterDataSyncService
         $label = $item['nama_rombel'] ?? "rombel id {$sourceId}";
         $kelas = $item['kelas'] ?? null;
 
-        // Sejak pusat mendukung rombel lintas jurusan, `kelas_id` boleh null.
-        // Tabel `classes` di sini berkunci grade+major+rombel, jadi rombongan
-        // tanpa jurusan tunggal memang belum punya tempat — dilaporkan, bukan
-        // dipaksa masuk sebagai "Unknown".
-        if (! is_array($kelas)) {
-            $report->skip(
-                $resource,
-                'rombel lintas jurusan (tanpa kelas induk) belum bisa dipetakan ke tabel '
-                .'`classes` yang berkunci grade+major+rombel',
-                $label
-            );
+        // `rombels.tingkat` di pusat adalah nomor rombongan ("1", "2"), bukan
+        // tingkat kelas. Nilai non-numerik berarti asumsi itu tidak lagi berlaku.
+        $nomor = $item['tingkat'] ?? null;
+
+        if (! is_numeric($nomor)) {
+            $report->skip($resource, 'nomor rombel bukan angka: `'.var_export($nomor, true).'`', $label);
 
             return null;
+        }
+
+        // Sejak pusat mendukung rombel lintas jurusan, `kelas_id` boleh null.
+        // Kita petakan rombel ini dengan grade 0 dan major memakai nama rombel.
+        if (! is_array($kelas)) {
+            $major = trim((string) ($item['nama_rombel'] ?? 'Gabungan'));
+            $major = $major === '' ? 'Gabungan' : $major;
+
+            return [0, $major, (int) $nomor];
         }
 
         $tingkat = (string) ($kelas['tingkat'] ?? '');
@@ -285,16 +289,6 @@ class MasterDataSyncService
 
         if ($major === '') {
             $report->skip($resource, 'nama jurusan tidak ikut terbawa payload', $label);
-
-            return null;
-        }
-
-        // `rombels.tingkat` di pusat adalah nomor rombongan ("1", "2"), bukan
-        // tingkat kelas. Nilai non-numerik berarti asumsi itu tidak lagi berlaku.
-        $nomor = $item['tingkat'] ?? null;
-
-        if (! is_numeric($nomor)) {
-            $report->skip($resource, 'nomor rombel bukan angka: `'.var_export($nomor, true).'`', $label);
 
             return null;
         }
@@ -573,12 +567,25 @@ class MasterDataSyncService
             return (int) $bySource[(int) $rombel['id']];
         }
 
+        $nomor = $rombel['tingkat'] ?? null;
+
+        if (! is_numeric($nomor)) {
+            return null;
+        }
+
+        // Tangani kelas gabungan yang sudah dipetakan ke tabel
+        if (! is_array($rombel['kelas'] ?? null)) {
+            $major = trim((string) ($rombel['nama_rombel'] ?? 'Gabungan'));
+            $major = $major === '' ? 'Gabungan' : $major;
+
+            return $byShape[$this->shapeKey(0, $major, (int) $nomor)] ?? null;
+        }
+
         $tingkat = (string) ($rombel['kelas']['tingkat'] ?? '');
         $grade = self::GRADE_MAP[$tingkat] ?? null;
         $major = trim((string) ($rombel['kelas']['jurusan']['nama'] ?? ''));
-        $nomor = $rombel['tingkat'] ?? null;
 
-        if ($grade === null || $major === '' || ! is_numeric($nomor)) {
+        if ($grade === null || $major === '') {
             return null;
         }
 

@@ -314,16 +314,22 @@ it('berteriak kalau field nama di payload berganti nama', function () {
     expect(fn () => jalankanSync())->toThrow(SyncException::class, 'nama_lengkap');
 });
 
-it('melaporkan rombel lintas jurusan sebagai dilewati, bukan menyimpannya sebagai Unknown', function () {
+it('menyimpan rombel lintas jurusan (tanpa kelas induk) dengan grade 0 dan major memakai nama rombel', function () {
     $item = rombelItem(5);
     $item['kelas'] = null;
+    $item['nama_rombel'] = 'Pilihan 1';
 
     fakeProvider([PUSAT.'/api/v1/sync/rombels*' => Http::response(halamanPayload('rombels', [$item]))]);
 
     $report = jalankanSync();
 
-    expect(Classes::where('major', 'Unknown')->count())->toBe(0);
-    expect($report->toArray()['resources']['rombels']['skipped'])->toBe(1);
+    $class = Classes::where('source_id', 5)->first();
+
+    expect($class)->not->toBeNull();
+    expect($class->grade)->toBe(0);
+    expect($class->major)->toBe('Pilihan 1');
+    expect($report->toArray()['resources']['rombels']['skipped'])->toBe(0);
+    expect($report->toArray()['resources']['rombels']['created'])->toBe(1);
 });
 
 // --- Jam pusat --------------------------------------------------------------
