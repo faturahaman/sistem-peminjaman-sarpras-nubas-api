@@ -9,6 +9,7 @@ use App\Services\MasterDataSyncService;
 use App\Support\Sync\SyncException;
 use App\Support\Sync\SyncReport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Sekolah\MasterSync\Exceptions\SyncTransportException;
@@ -346,13 +347,62 @@ it('memakai jam pusat sebagai updated_since, bukan jam mesin ini', function () {
     });
 });
 
-it('menyimpan versi pusat sebagai penanda tarikan berikutnya', function () {
-    fakeProvider();
+/**
+ * Ini menjaga larangan paling halus di §10.2: `/api/v1/version` adalah
+ * `max(updated_at)` lintas SELURUH master data, jadi ia boleh menjawab "apakah
+ * ada yang berubah di pusat", tapi TIDAK boleh menjadi penanda per-resource.
+ *
+ * Skenario di bawah adalah bentuk nyatanya: seorang guru diubah pada 3 Agustus
+ * sementara perubahan siswa terakhir masih 1 Agustus. Memakai `version` sebagai
+ * penanda siswa memajukan `updated_since` ke 3 Agustus — dan siswa mana pun yang
+ * berubah di antara keduanya tidak akan pernah terbawa lagi.
+ */
+it('mengambil penanda siswa dari updated_at payload, bukan dari versi lintas-tabel', function () {
+    fakeProvider([
+        PUSAT.'/api/v1/version*' => Http::response(['version' => '2026-08-03 09:00:00']),
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(
+            halamanPayload('siswas', [siswaItem(1, '111', 'Ada')], [])
+        ),
+    ]);
+
+    Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
 
     jalankanSync();
 
-    expect(SyncState::watermarkFor('siswas'))->toBe('2026-08-01 00:00:00');
-    expect(SyncState::watermarkFor('provider'))->toBe('2026-08-01 00:00:00');
+    // Turun dari updated_at siswa (1 Agustus), bukan dari versi global (3 Agustus).
+    expect(SyncState::watermarkFor('siswas'))->toBe('2026-07-31 23:55:00');
+
+    // Kunci `provider` memang tempatnya versi global — itu satu-satunya pemakaian
+    // yang sah, yaitu gerbang "pusat belum berubah sama sekali".
+    expect(SyncState::watermarkFor('provider'))->toBe('2026-08-03 09:00:00');
+});
+
+it('memundurkan penanda satu margin supaya tidak ada record yang terlewat di sela tarikan', function () {
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(
+            halamanPayload('siswas', [siswaItem(1, '111', 'Ada')], [])
+        ),
+    ]);
+
+    Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+
+    jalankanSync();
+
+    // updated_at payload 2026-08-01T00:00:00Z, dimundurkan 5 menit. Filter di
+    // pusat `>=` dan upsert di sini idempoten, jadi tumpang-tindihnya gratis.
+    expect(SyncState::watermarkFor('siswas'))->toBe('2026-07-31 23:55:00');
+});
+
+it('tidak memajukan penanda kalau tarikan delta tidak membawa satu record pun', function () {
+    // Payload kosong tidak memberi tahu apa pun tentang waktu; memajukan penanda
+    // ke jam mana pun berarti menebak, dan tebakan yang meleset ke depan
+    // menghilangkan record secara permanen.
+    fakeProvider();
+    SyncState::remember('siswas', '2026-07-20 08:15:00');
+
+    jalankanSync();
+
+    expect(SyncState::watermarkFor('siswas'))->toBe('2026-07-20 08:15:00');
 });
 
 it('tetap jalan tanpa scope version:read dan memakai updated_at payload sebagai penanda', function () {
@@ -366,7 +416,7 @@ it('tetap jalan tanpa scope version:read dan memakai updated_at payload sebagai 
     $report = jalankanSync();
 
     expect(Student::where('nis', '111')->exists())->toBeTrue();
-    expect(SyncState::watermarkFor('siswas'))->toBe('2026-08-01T00:00:00.000000Z');
+    expect(SyncState::watermarkFor('siswas'))->toBe('2026-07-31 23:55:00');
     expect(implode(' ', $report->toArray()['notes']))->toContain('version:read');
 });
 
@@ -432,13 +482,20 @@ it('menyimpan status non-aktif apa adanya dan menyingkirkannya dari daftar pemin
         ),
     ]);
 
-    Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+    $kelas = Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
 
     jalankanSync();
 
     expect(Student::where('nis', '111')->first()->status)->toBe('lulus');
-    $this->getJson('/api/students')->assertOk()->assertJsonCount(0);
-    $this->getJson('/api/students?include_inactive=1')->assertOk()->assertJsonCount(1);
+
+    // Daftar peminjam (publik, per kelas) tidak memuatnya…
+    $this->getJson("/api/students?class_id={$kelas->id}")->assertOk()->assertJsonCount(0);
+
+    // …sementara admin tetap bisa melihat statusnya. Urutannya sengaja begini:
+    // Sanctum::actingAs menempel pada guard untuk sisa test ini, jadi panggilan
+    // yang harus anonim wajib didahulukan.
+    Sanctum::actingAs(User::factory()->create());
+    $this->getJson("/api/students?class_id={$kelas->id}&include_inactive=1")->assertOk()->assertJsonCount(1);
 });
 
 it('mengadopsi kelas lama yang belum punya source_id alih-alih membuat baris kembar', function () {
@@ -450,4 +507,202 @@ it('mengadopsi kelas lama yang belum punya source_id alih-alih membuat baris kem
 
     expect(Classes::count())->toBe(1);
     expect(Classes::find($lama->id)->source_id)->toBe(1);
+});
+
+// --- Gagal dipetakan bukan berarti absen dari pusat --------------------------
+
+/**
+ * Perbedaan yang jadi jalur kehilangan data sungguhan.
+ *
+ * Siswa yang NIS-nya dikosongkan di pusat tidak bisa disimpan di sini — NIS
+ * adalah satu-satunya kunci yang dikenal petugas saat meminjam. Tapi ia tetap
+ * siswa yang hidup. Sebelum perbaikan ini ia hanya masuk daftar "hadir" kalau
+ * berhasil dipetakan, sehingga diff-delete menghapusnya justru pada saat
+ * datanya sedang bermasalah: kegagalan pemetaan berubah menjadi penghapusan.
+ */
+it('tidak menghapus siswa yang hadir di payload tapi gagal dipetakan', function () {
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(
+            halamanPayload('siswas', [siswaItem(999, '', 'Budi Tanpa NIS')], [])
+        ),
+    ]);
+
+    $kelas = Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+    $siswa = Student::factory()->create(['source_id' => 999, 'class_id' => $kelas->id]);
+
+    $report = jalankanSync();
+
+    expect(Student::find($siswa->id))->not->toBeNull();
+    expect($report->toArray()['resources']['siswas']['deleted'])->toBe(0);
+    expect($report->toArray()['resources']['siswas']['skipped'])->toBe(1);
+});
+
+it('tidak menghapus rombel yang hadir di payload tapi tingkat kelasnya tak dikenali', function () {
+    $asing = rombelItem(7);
+    $asing['kelas']['tingkat'] = 'XIV';
+
+    fakeProvider([
+        PUSAT.'/api/v1/sync/rombels*' => Http::response(halamanPayload('rombels', [$asing], [])),
+    ]);
+
+    $kelas = Classes::create(['source_id' => 7, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+
+    $report = jalankanSync();
+
+    expect(Classes::find($kelas->id))->not->toBeNull();
+    expect($report->toArray()['resources']['rombels']['deleted'])->toBe(0);
+});
+
+// --- Circuit breaker --------------------------------------------------------
+
+/**
+ * Lapisan kedua, di belakang deleteScope().
+ *
+ * Payload di bawah LOLOS seluruh gerbang pertama: meta lengkap di semua halaman,
+ * returned sama dengan total_available, boundary konsisten "seluruh tabel". Ia
+ * hanya anjlok isinya — bentuk yang persis dihasilkan database pusat yang baru
+ * direset. Tanpa breaker, sinkronisasi ini menghapus 29 siswa lalu melaporkan
+ * dirinya sukses.
+ */
+it('membatalkan penghapusan saat hampir seluruh irisan hilang dari payload', function () {
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(
+            halamanPayload('siswas', [siswaItem(1, '1001', 'Satu-satunya Yang Tersisa')], [])
+        ),
+    ]);
+
+    $kelas = Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+
+    foreach (range(1, 30) as $i) {
+        Student::factory()->create([
+            'source_id' => $i,
+            'nis' => (string) (1000 + $i),
+            'class_id' => $kelas->id,
+        ]);
+    }
+
+    $report = jalankanSync();
+
+    expect(Student::count())->toBe(30);
+    expect($report->toArray()['resources']['siswas']['deleted'])->toBe(0);
+    expect(implode(' ', $report->toArray()['resources']['siswas']['notes']))->toContain('DIBATALKAN');
+});
+
+/**
+ * Sisi sebaliknya, dan sama pentingnya: breaker yang menyala untuk penghapusan
+ * wajar hanya akan membuat orang mematikannya.
+ */
+it('tetap menghapus saat proporsi yang hilang masih wajar', function () {
+    $payloadSiswa = [];
+
+    foreach (range(1, 28) as $i) {
+        $payloadSiswa[] = siswaItem($i, (string) (1000 + $i), "Siswa {$i}");
+    }
+
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(halamanPayload('siswas', $payloadSiswa, [])),
+    ]);
+
+    $kelas = Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+
+    foreach (range(1, 30) as $i) {
+        Student::factory()->create([
+            'source_id' => $i,
+            'nis' => (string) (1000 + $i),
+            'class_id' => $kelas->id,
+        ]);
+    }
+
+    jalankanSync();
+
+    expect(Student::count())->toBe(28);
+    expect(Student::whereIn('source_id', [29, 30])->count())->toBe(0);
+});
+
+// --- Paginasi ---------------------------------------------------------------
+
+it('tidak menghapus kalau boundary berubah di tengah paginasi', function () {
+    // Halaman pertama mengaku memuat seluruh tabel, halaman kedua mengaku hanya
+    // memuat satu tahun ajaran. Keduanya tidak bisa benar sekaligus, dan menebak
+    // mana yang benar berarti menebak record mana yang boleh dihapus.
+    $halaman1 = halamanPayload('siswas', [siswaItem(1, '111', 'Ada')], []);
+    $halaman1['last_page'] = 2;
+    $halaman1['meta']['total_available'] = 2;
+    $halaman1['meta']['returned'] = 1;
+
+    $halaman2 = halamanPayload('siswas', [siswaItem(2, '222', 'Budi')], ['tahun_ajaran_id' => 7]);
+    $halaman2['current_page'] = 2;
+    $halaman2['last_page'] = 2;
+    $halaman2['meta']['total_available'] = 2;
+    $halaman2['meta']['returned'] = 1;
+
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas/deleted*' => Http::response(halamanPayload('tombstone', [])),
+
+        // Dijawab berdasarkan nomor halaman yang diminta, bukan lewat sequence:
+        // urutan pemanggilan bukan bagian dari yang sedang diuji, dan sequence
+        // membuat test ini gagal karena alasan yang tidak ada hubungannya.
+        PUSAT.'/api/v1/sync/siswas*' => function ($request) use ($halaman1, $halaman2) {
+            $page = (int) ($request->data()['page'] ?? 1);
+
+            return Http::response($page >= 2 ? $halaman2 : $halaman1);
+        },
+    ]);
+
+    $kelas = Classes::create(['source_id' => 1, 'grade' => 11, 'major' => 'PPLG', 'rombel' => 1]);
+    $absen = Student::factory()->create(['source_id' => 999, 'class_id' => $kelas->id]);
+
+    $report = jalankanSync();
+
+    expect(Student::find($absen->id))->not->toBeNull();
+
+    // Diperiksa alasannya, bukan cuma akibatnya: kedua halaman di atas sengaja
+    // dibuat lolos gerbang lain (meta lengkap, returned == total_available),
+    // supaya test ini tidak bisa hijau karena sebab yang tidak diuji.
+    expect(implode(' ', $report->toArray()['resources']['siswas']['notes']))
+        ->toContain('delete_boundary tidak konsisten antar halaman');
+});
+
+// --- Idempotensi ------------------------------------------------------------
+
+it('melaporkan nol perubahan pada sinkronisasi kedua dengan payload identik', function () {
+    fakeProvider([
+        PUSAT.'/api/v1/sync/siswas*' => Http::response(
+            halamanPayload('siswas', [siswaItem(1, '111', 'Ada')], [])
+        ),
+    ]);
+
+    $pertama = jalankanSync();
+    $kedua = jalankanSync();
+
+    expect($pertama->summary()['created'])->toBeGreaterThan(0);
+
+    // Kalau angka ini bukan nol, "berhasil disinkronkan: 384" berhenti berarti
+    // apa pun — ia cuma menghitung baris yang disentuh ulang tanpa berubah.
+    expect($kedua->summary()['created'])->toBe(0);
+    expect($kedua->summary()['updated'])->toBe(0);
+    expect($kedua->summary()['deleted'])->toBe(0);
+});
+
+// --- Kunci anti-tumpang-tindih ----------------------------------------------
+
+it('menolak berjalan kalau sinkronisasi lain sedang memegang kunci', function () {
+    fakeProvider();
+
+    $kunciLain = Cache::lock('master-data-sync', 900);
+    $kunciLain->get();
+
+    expect(fn () => jalankanSync())->toThrow(SyncException::class, 'Sinkronisasi lain sedang berjalan');
+
+    $kunciLain->release();
+});
+
+it('melepas kunci setelah selesai sehingga tarikan berikutnya bisa jalan', function () {
+    fakeProvider();
+
+    jalankanSync();
+
+    // Kalau kunci bocor, sync terjadwal berikutnya mati diam sampai TTL 15 menit
+    // habis — gejala yang mahal untuk didiagnosis.
+    expect(Cache::lock('master-data-sync', 900)->get())->toBeTrue();
 });

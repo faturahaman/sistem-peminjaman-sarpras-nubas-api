@@ -7,11 +7,22 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * Penanda waktu tarikan terakhir yang sukses penuh, per resource pusat.
  *
- * `watermark` selalu diisi jam PUSAT (nilai `version` dari GET /api/v1/version),
- * tidak pernah `now()` lokal. Kalau jam mesin ini lebih cepat beberapa detik dari
- * pusat, `updated_since` yang lahir dari jam lokal akan melompati record yang
- * berubah di sela itu — dan karena tarikan berikutnya bergerak maju lagi, record
- * itu tidak pernah terbawa sampai ada yang menyentuhnya lagi di pusat.
+ * `watermark` selalu diisi jam PUSAT, tidak pernah `now()` lokal. Kalau jam mesin
+ * ini lebih cepat beberapa detik dari pusat, `updated_since` yang lahir dari jam
+ * lokal akan melompati record yang berubah di sela itu — dan karena tarikan
+ * berikutnya bergerak maju lagi, record itu tidak pernah terbawa sampai ada yang
+ * menyentuhnya lagi di pusat.
+ *
+ * Ada dua jenis kunci di tabel ini, dan sumbernya SENGAJA berbeda:
+ *
+ *   - Kunci resource (`rombels`, `siswas`) diisi dari `max(updated_at)` record
+ *     yang benar-benar diterima resource itu, dikurangi margin tumpang-tindih.
+ *   - Kunci `provider` diisi dari `version` GET /api/v1/version.
+ *
+ * Jangan menukar keduanya. `version` adalah maksimum lintas SELURUH master data,
+ * jadi memakainya sebagai penanda per-resource membuat satu perubahan guru
+ * memajukan penanda siswa melewati perubahan siswa yang belum sempat terbawa.
+ * Ia hanya sah untuk menjawab "apakah ada yang berubah di pusat sama sekali".
  */
 class SyncState extends Model
 {

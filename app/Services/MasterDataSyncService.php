@@ -8,8 +8,11 @@ use App\Models\SyncState;
 use App\Support\Sync\SyncException;
 use App\Support\Sync\SyncReport;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Sekolah\MasterSync\Exceptions\SyncTransportException;
 use Sekolah\MasterSync\MasterSyncClient;
 use Sekolah\MasterSync\PulledPayload;
@@ -23,12 +26,19 @@ use Sekolah\MasterSync\PulledPayload;
  *   1. Hanya endpoint kanonik `/api/v1/...` yang dipakai.
  *   2. Sebelum menarik apa pun, manifest diperiksa: versi kontraknya masih yang
  *      dipahami kode ini, dan token memang membawa scope yang diperlukan.
- *   3. Penanda waktu differential sync memakai JAM PUSAT, bukan jam mesin ini.
+ *   3. Penanda waktu differential sync memakai JAM PUSAT, dan diambil PER
+ *      RESOURCE dari `updated_at` record yang benar-benar diterima — bukan dari
+ *      `/api/v1/version`, yang merupakan maksimum lintas SELURUH tabel dan
+ *      karenanya bisa lebih baru dari perubahan terakhir resource ini.
  *   4. Record lokal hanya dihapus kalau `PayloadCoverage::deleteScope()` memberi
- *      izin DAN kolom boundary ada di tabel lokal — atau kalau nisan menyebutnya
- *      eksplisit. Transport & paginasi ditangani paket sekolah/master-sync-client.
+ *      izin DAN kolom boundary ada di tabel lokal DAN circuit breaker tidak
+ *      menyala — atau kalau nisan menyebutnya eksplisit. Transport & paginasi
+ *      ditangani paket sekolah/master-sync-client.
  *   5. Setiap record yang tidak ikut tersimpan meninggalkan alasan di laporan.
  *      Tidak ada `continue` diam-diam.
+ *   6. Gagal DIPETAKAN tidak sama dengan ABSEN dari pusat. Baris yang hadir di
+ *      payload tapi tidak bisa dipetakan tetap dihitung hadir, sehingga tidak
+ *      ikut terhapus oleh diff. Lihat `$present` di syncClasses/syncStudents.
  *
  * Satu keputusan lokal yang menyimpang dari "boleh hapus": di aplikasi ini
  * `transactions.student_id` dan `students.class_id` keduanya cascade on delete.
@@ -49,9 +59,56 @@ class MasterDataSyncService
     /** `kelas.tingkat` di pusat berbentuk angka romawi. */
     private const GRADE_MAP = ['X' => 10, 'XI' => 11, 'XII' => 12, 'XIII' => 13];
 
+    /**
+     * Margin tumpang-tindih penanda waktu.
+     *
+     * Filter `updated_since` di pusat bersifat `>=` dan upsert di sini idempoten,
+     * jadi menarik ulang beberapa menit terakhir tidak memakan biaya apa pun —
+     * sementara penanda yang terlalu maju berarti record yang terlewat TIDAK
+     * PERNAH kembali sampai ada yang menyentuhnya lagi di pusat.
+     */
+    private const WATERMARK_MARGIN_MINUTES = 5;
+
+    /**
+     * Circuit breaker: populasi minimum sebelum sebuah rasio dianggap berarti.
+     * Di bawah ini, "3 dari 3 hilang" terlalu sering merupakan keadaan yang sah.
+     */
+    private const BREAKER_MIN_POPULATION = 20;
+
+    /**
+     * Circuit breaker: proporsi hilang yang lebih masuk akal dijelaskan sebagai
+     * kegagalan di pusat ketimbang sebagai penghapusan yang sah.
+     */
+    private const BREAKER_MAX_MISSING_RATIO = 0.9;
+
+    /** Kunci anti-tumpang-tindih. Full pull bisa memakan menit. */
+    private const LOCK_KEY = 'master-data-sync';
+
+    private const LOCK_SECONDS = 900;
+
     public function __construct(private readonly MasterSyncClient $client) {}
 
+    /**
+     * Dua jalan masuk — perintah artisan dan POST /api/sync — memakai kunci yang
+     * sama. Tanpa itu, admin yang mengklik dua kali (atau mengklik saat cron
+     * sedang jalan) menjalankan dua diff-delete di atas data yang sama.
+     */
     public function syncAll(bool $force = false): SyncReport
+    {
+        $lock = Cache::lock(self::LOCK_KEY, self::LOCK_SECONDS);
+
+        if (! $lock->get()) {
+            throw SyncException::alreadyRunning();
+        }
+
+        try {
+            return $this->run($force);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function run(bool $force): SyncReport
     {
         $report = new SyncReport;
 
@@ -72,8 +129,8 @@ class MasterDataSyncService
             );
         }
 
-        $this->syncClasses($report, $providerVersion);
-        $this->syncStudents($report, $providerVersion);
+        $this->syncClasses($report);
+        $this->syncStudents($report);
 
         SyncState::remember(self::PROVIDER_STATE, $providerVersion);
 
@@ -169,7 +226,7 @@ class MasterDataSyncService
     // Rombel → classes
     // ─────────────────────────────────────────────────────────────────────────
 
-    private function syncClasses(SyncReport $report, ?string $providerVersion): void
+    private function syncClasses(SyncReport $report): void
     {
         $resource = self::ROMBELS;
         $report->resource($resource);
@@ -185,7 +242,12 @@ class MasterDataSyncService
         $bySource = Classes::whereNotNull('source_id')->get()->keyBy('source_id');
         $byShape = Classes::all()->keyBy(fn ($c) => $this->shapeKey($c->grade, $c->major, $c->rombel));
 
-        $seen = [];
+        // Id yang HADIR di payload — bukan id yang berhasil dipetakan. Bedanya
+        // menentukan hidup-mati data: rombel yang terkirim pusat tapi gagal
+        // dipetakan di sini (mis. tingkat kelasnya ejaan baru) tetap ada di
+        // pusat, jadi memperlakukannya sebagai "absen dari payload" berarti
+        // menghapus baris yang masih hidup. Lihat §11 integrasi-app-baru.md.
+        $present = [];
 
         foreach ($payload->rows as $item) {
             $sourceId = isset($item['id']) ? (int) $item['id'] : null;
@@ -195,6 +257,8 @@ class MasterDataSyncService
 
                 continue;
             }
+
+            $present[] = $sourceId;
 
             $mapped = $this->mapRombel($item, $resource, $report, $sourceId);
 
@@ -220,7 +284,6 @@ class MasterDataSyncService
 
                 $bySource[$sourceId] = $created;
                 $byShape[$this->shapeKey($grade, $major, $rombel)] = $created;
-                $seen[] = $sourceId;
                 $report->count($resource, 'created');
 
                 continue;
@@ -239,13 +302,12 @@ class MasterDataSyncService
             }
 
             $bySource[$sourceId] = $existing;
-            $seen[] = $sourceId;
         }
 
-        $this->deleteAbsentClasses($payload, $seen, $report);
+        $this->deleteAbsentClasses($payload, $present, $report);
         $this->applyClassTombstones($report);
 
-        SyncState::remember($resource, $providerVersion ?? $this->maxUpdatedAt($payload->rows));
+        SyncState::remember($resource, $this->nextWatermark($payload->rows));
     }
 
     /**
@@ -297,9 +359,10 @@ class MasterDataSyncService
     }
 
     /**
-     * @param  array<int, int>  $seen
+     * @param  array<int, int>  $present  id pusat yang HADIR di payload, termasuk
+     *                                    yang gagal dipetakan.
      */
-    private function deleteAbsentClasses(PulledPayload $payload, array $seen, SyncReport $report): void
+    private function deleteAbsentClasses(PulledPayload $payload, array $present, SyncReport $report): void
     {
         $resource = self::ROMBELS;
 
@@ -317,7 +380,7 @@ class MasterDataSyncService
 
         // Validasi kolom boundary ada di tabel lokal sebelum menjalankan hapus.
         foreach (array_keys($scope) as $column) {
-            if (! \Illuminate\Support\Facades\Schema::hasColumn((new Classes)->getTable(), $column)) {
+            if (! Schema::hasColumn((new Classes)->getTable(), $column)) {
                 $report->note(
                     $resource,
                     "penghapusan dilewati: boundary dibatasi `{$column}`, "
@@ -329,13 +392,21 @@ class MasterDataSyncService
             }
         }
 
-        $candidates = Classes::query()
-            ->whereNotNull('source_id')
-            ->whereNotIn('source_id', $seen ?: [0]);
+        $scoped = function () use ($scope) {
+            $query = Classes::query()->whereNotNull('source_id');
 
-        foreach ($scope as $column => $value) {
-            $candidates->where($column, $value);
+            foreach ($scope as $column => $value) {
+                $query->where($column, $value);
+            }
+
+            return $query;
+        };
+
+        if ($this->breakerTrips($resource, $scoped, $present, $report)) {
+            return;
         }
+
+        $candidates = $scoped()->whereNotIn('source_id', $present ?: [0]);
 
         foreach ($candidates->withCount('students')->get() as $class) {
             // Menghapus kelas mencabut siswanya (cascade), dan siswa yang tercabut
@@ -404,7 +475,7 @@ class MasterDataSyncService
     // Siswa → students
     // ─────────────────────────────────────────────────────────────────────────
 
-    private function syncStudents(SyncReport $report, ?string $providerVersion): void
+    private function syncStudents(SyncReport $report): void
     {
         $resource = self::SISWAS;
         $report->resource($resource);
@@ -434,7 +505,11 @@ class MasterDataSyncService
         $bySource = $students->whereNotNull('source_id')->keyBy('source_id');
         $byNis = $students->keyBy('nis');
 
-        $seen = [];
+        // Id yang HADIR di payload, dicatat sebelum satu pun alasan lewat di
+        // bawah. Siswa yang NIS-nya dikosongkan di pusat tetap siswa yang hidup;
+        // kalau ia cuma masuk daftar ini saat berhasil dipetakan, diff-delete di
+        // bawah akan menghapusnya justru karena datanya sedang bermasalah.
+        $present = [];
 
         foreach ($payload->rows as $item) {
             $sourceId = isset($item['id']) ? (int) $item['id'] : null;
@@ -442,6 +517,10 @@ class MasterDataSyncService
             $nis = $item['nis'] ?? null;
             $nis = $nis === null ? null : trim((string) $nis);
             $status = $this->normalizeStatus($item['status'] ?? null);
+
+            if ($sourceId) {
+                $present[] = $sourceId;
+            }
 
             if ($name === '') {
                 $report->skip($resource, 'siswa tanpa nama_lengkap', "id {$sourceId}");
@@ -484,7 +563,6 @@ class MasterDataSyncService
 
                 if ($sourceId) {
                     $bySource[$sourceId] = $created;
-                    $seen[] = $sourceId;
                 }
 
                 $byNis[$nis] = $created;
@@ -508,16 +586,12 @@ class MasterDataSyncService
                 $existing->save();
                 $report->count($resource, 'updated');
             }
-
-            if ($sourceId) {
-                $seen[] = $sourceId;
-            }
         }
 
-        $this->deleteAbsentStudents($payload, $seen, $report);
+        $this->deleteAbsentStudents($payload, $present, $report);
         $this->applyStudentTombstones($report);
 
-        SyncState::remember($resource, $providerVersion ?? $this->maxUpdatedAt($payload->rows));
+        SyncState::remember($resource, $this->nextWatermark($payload->rows));
     }
 
     /**
@@ -593,9 +667,10 @@ class MasterDataSyncService
     }
 
     /**
-     * @param  array<int, int>  $seen
+     * @param  array<int, int>  $present  id pusat yang HADIR di payload, termasuk
+     *                                    yang gagal dipetakan.
      */
-    private function deleteAbsentStudents(PulledPayload $payload, array $seen, SyncReport $report): void
+    private function deleteAbsentStudents(PulledPayload $payload, array $present, SyncReport $report): void
     {
         $resource = self::SISWAS;
 
@@ -614,7 +689,7 @@ class MasterDataSyncService
 
         // Validasi kolom boundary ada di tabel lokal.
         foreach (array_keys($scope) as $column) {
-            if (! \Illuminate\Support\Facades\Schema::hasColumn((new Student)->getTable(), $column)) {
+            if (! Schema::hasColumn((new Student)->getTable(), $column)) {
                 $report->note(
                     $resource,
                     "penghapusan dilewati: boundary dibatasi `{$column}`, "
@@ -626,13 +701,21 @@ class MasterDataSyncService
             }
         }
 
-        $candidates = Student::query()
-            ->whereNotNull('source_id')
-            ->whereNotIn('source_id', $seen ?: [0]);
+        $scoped = function () use ($scope) {
+            $query = Student::query()->whereNotNull('source_id');
 
-        foreach ($scope as $column => $value) {
-            $candidates->where($column, $value);
+            foreach ($scope as $column => $value) {
+                $query->where($column, $value);
+            }
+
+            return $query;
+        };
+
+        if ($this->breakerTrips($resource, $scoped, $present, $report)) {
+            return;
         }
+
+        $candidates = $scoped()->whereNotIn('source_id', $present ?: [0]);
 
         foreach ($candidates->withCount('transactions')->get() as $student) {
             $this->removeStudent($student, $report, 'tidak ada lagi di payload pusat');
@@ -723,12 +806,59 @@ class MasterDataSyncService
     }
 
     /**
-     * Cadangan penanda waktu kalau `/api/v1/version` tidak boleh diakses token.
-     * Tetap jam pusat: diambil dari `updated_at` record yang barusan dikirimnya.
+     * Circuit breaker — lapisan kedua, di belakang `deleteScope()`.
+     *
+     * `deleteScope()` menjawab "payload ini terbukti utuh?". Ia tidak menjawab
+     * "isinya masuk akal?". Payload yang utuh tapi anjlok — database pusat baru
+     * direset, filter salah di sisi sana, tahun ajaran baru yang belum terisi —
+     * lolos gerbang pertama dan di mata diff-delete tampak persis seperti
+     * penghapusan massal yang sah.
+     *
+     * Penyebutnya WAJIB ikut ter-scope. Kalau rasio dihitung atas seluruh tabel
+     * sementara yang dihapus hanya satu irisan, angka 90% tidak berhubungan
+     * dengan apa pun yang sedang diputuskan.
+     *
+     * @param  \Closure(): \Illuminate\Database\Eloquent\Builder<covariant \Illuminate\Database\Eloquent\Model>  $scoped
+     * @param  array<int, int>  $present
+     */
+    private function breakerTrips(string $resource, \Closure $scoped, array $present, SyncReport $report): bool
+    {
+        $population = $scoped()->count();
+
+        if ($population <= self::BREAKER_MIN_POPULATION) {
+            return false;
+        }
+
+        $missing = $scoped()->whereNotIn('source_id', $present ?: [0])->count();
+
+        if ($missing / $population <= self::BREAKER_MAX_MISSING_RATIO) {
+            return false;
+        }
+
+        $pesan = "penghapusan DIBATALKAN: {$missing} dari {$population} baris di dalam "
+            .'irisan ini akan terhapus sekaligus. Proporsi setinggi itu lebih mungkin '
+            .'berarti kegagalan di pusat ketimbang penghapusan yang sah, jadi data lokal '
+            .'dibiarkan utuh sampai ada yang memeriksanya.';
+
+        $report->note($resource, $pesan);
+        Log::error("[sync:{$resource}] {$pesan}");
+
+        return true;
+    }
+
+    /**
+     * Penanda waktu untuk tarikan berikutnya, diambil dari `updated_at` record
+     * yang benar-benar diterima lalu dimundurkan satu margin.
+     *
+     * Sengaja BUKAN nilai `/api/v1/version`: itu `max(updated_at)` lintas seluruh
+     * master data, jadi ia bisa lebih baru dari perubahan terakhir resource ini.
+     * Satu perubahan guru sudah cukup memajukan penanda siswa melewati perubahan
+     * siswa yang belum sempat terbawa — dan record yang terlewat begitu tidak
+     * pernah kembali sampai ada yang menyentuhnya lagi di pusat.
      *
      * @param  array<int, array<string, mixed>>  $items
      */
-    private function maxUpdatedAt(array $items): ?string
+    private function nextWatermark(array $items): ?string
     {
         $max = null;
 
@@ -740,7 +870,16 @@ class MasterDataSyncService
             }
         }
 
-        return $max;
+        if ($max === null) {
+            return null;
+        }
+
+        // Filter di pusat `>=` dan upsert di sini idempoten, jadi tumpang-tindih
+        // ini gratis — sementara ketiadaannya berbiaya record yang hilang diam-diam.
+        return Carbon::parse($max)
+            ->utc()
+            ->subMinutes(self::WATERMARK_MARGIN_MINUTES)
+            ->toDateTimeString();
     }
 
     /**

@@ -99,6 +99,15 @@ class SyncException extends RuntimeException
         );
     }
 
+    public static function alreadyRunning(): self
+    {
+        return new self(
+            'Sinkronisasi lain sedang berjalan. Tarikan penuh bisa memakan beberapa '
+            .'menit; tunggu sampai selesai lalu ulangi. Menjalankan dua sekaligus '
+            .'berarti dua diff-delete bekerja di atas data yang sama.'
+        );
+    }
+
     public static function contractDrift(string $resource, string $detail): self
     {
         return new self(
