@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "2229bc3311581145898e1914bb9488bc",
+    "content-hash": "79f73d9993bcf82f38aba9e138041d53",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -4060,11 +4060,17 @@
         },
         {
             "name": "sekolah/master-sync-client",
-            "version": "dev-main",
+            "version": "v1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/faturahaman/master-sync-client.git",
+                "reference": "10aa52b3ab462618b3a1835a50c78b2d7dfb743e"
+            },
             "dist": {
-                "type": "path",
-                "url": "../../master-sync-client",
-                "reference": "6951ca117ad3a70006ca61eb20686d078e808f83"
+                "type": "zip",
+                "url": "https://api.github.com/repos/faturahaman/master-sync-client/zipball/10aa52b3ab462618b3a1835a50c78b2d7dfb743e",
+                "reference": "10aa52b3ab462618b3a1835a50c78b2d7dfb743e",
+                "shasum": ""
             },
             "require": {
                 "illuminate/database": "^11.0|^12.0|^13.0",
@@ -4083,9 +4089,11 @@
                 "proprietary"
             ],
             "description": "Klien sinkronisasi master data dari manajemen-guru-siswa: paginasi, kontrak meta, gerbang penghapusan ber-boundary, dan upsert idempoten.",
-            "transport-options": {
-                "relative": true
-            }
+            "support": {
+                "source": "https://github.com/faturahaman/master-sync-client/tree/v1.0.0",
+                "issues": "https://github.com/faturahaman/master-sync-client/issues"
+            },
+            "time": "2026-08-07T11:40:36+00:00"
         },
         {
             "name": "simplesoftwareio/simple-qrcode",
@@ -10441,9 +10449,7 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {
-        "sekolah/master-sync-client": 20
-    },
+    "stability-flags": {},
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
