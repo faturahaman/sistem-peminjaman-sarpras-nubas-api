@@ -116,7 +116,7 @@ Response menyertakan field `full_name` (contoh: `"10 PPLG 1"`).
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
-| GET | `/students` | ❌ | List siswa, filter `?class_id=1` |
+| GET | `/students` | ❌ | List siswa aktif, filter `?class_id=1`, `?include_inactive=1` untuk ikut menampilkan siswa lulus/keluar |
 | POST | `/students` | ✅ | Tambah siswa |
 | GET | `/students/{id}` | ✅ | Detail siswa |
 | PUT | `/students/{id}` | ✅ | Update siswa |
@@ -158,6 +158,55 @@ Response menyertakan field `full_name` (contoh: `"10 PPLG 1"`).
 | POST | `/transactions/{id}/return` | ✅ | Proses pengembalian unit |
 | GET | `/transactions/export` | ✅ | Download Excel laporan transaksi |
 | GET | `/transactions/rekap` | ✅ | Download Excel rekap gabungan |
+
+### Sinkronisasi Master Data
+
+| Method | Endpoint | Auth | Keterangan |
+|---|---|---|---|
+| POST | `/sync` | ✅ | Tarik kelas & siswa dari Manajemen Guru & Siswa (`?force=1` untuk mengabaikan gerbang "belum berubah") |
+
+---
+
+## Sinkronisasi dari Manajemen Guru & Siswa
+
+Aplikasi ini **consumer**, bukan penyedia. Master data kelas dan siswa berasal dari
+`manajemen-guru-siswa`; kontraknya ada di `manajemen-guru-nilai-docs/docs/api-sync.md`.
+
+### Menyiapkan token
+
+Token diterbitkan **dari aplikasi pusat**, lewat menu **Klien API (Integrasi)**
+(khusus role teknisi) atau:
+
+```bash
+php artisan sync:client:create api-inventaris \
+    --scopes=rombels:read,siswas:read,version:read
+```
+
+Salin hasilnya ke `GURU_SISWA_API_TOKEN` di `.env`. Token ditampilkan sekali saja, dan
+**generate ulang atau ubah scope mencabut token lama** — sinkronisasi akan berhenti
+dengan pesan 401 sampai nilainya diperbarui.
+
+### Menjalankan
+
+```bash
+php artisan sync:master-data           # hormati gerbang "pusat belum berubah"
+php artisan sync:master-data --force   # tarik walau versi pusat sama
+php artisan sync:master-data --reset   # buang penanda waktu, tarik ulang semuanya
+```
+
+### Aturan yang dipegang
+
+| Aturan | Alasannya |
+|---|---|
+| Hanya endpoint kanonik `/api/v1/...` | Alias tanpa versi membawa perilaku warisan (eager load & page size berbeda) |
+| `meta.delete_boundary` menentukan hak hapus, bukan absennya record | `rombels` di pusat tersaring ke tahun ajaran aktif — rombel tahun lalu masih ada di sana, cuma tidak terbawa |
+| Penghapusan butuh `meta` di **semua** halaman dan seluruh halaman terkumpul | Tarikan yang putus di tengah tampak persis seperti tarikan sah yang lebih pendek |
+| `updated_since` memakai jam pusat (`/api/v1/version`) | Selisih jam antar server membuat record yang berubah saat sync berjalan tidak pernah terbawa lagi |
+| Siswa yang masih punya riwayat peminjaman tidak pernah dihapus, hanya ditandai | `transactions.student_id` cascade on delete — riwayatnya tidak ada duplikatnya di pusat |
+| Record yang dilewati selalu dilaporkan beserta alasannya | Pernah terjadi: kolom `nama` di pusat di-rename jadi `nama_lengkap`, consumer melewati **seluruh** siswa dan tetap melapor "berhasil" |
+
+Kelas dan siswa yang **tidak** berasal dari pusat (`source_id` kosong — hasil input
+manual atau seeder) tidak pernah ikut dihakimi payload.
 
 ---
 

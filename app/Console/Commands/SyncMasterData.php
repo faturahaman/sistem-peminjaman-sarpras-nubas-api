@@ -2,52 +2,93 @@
 
 namespace App\Console\Commands;
 
+use App\Models\SyncState;
 use App\Services\MasterDataSyncService;
+use App\Support\Sync\SyncException;
+use App\Support\Sync\SyncReport;
 use Illuminate\Console\Command;
+use Sekolah\MasterSync\Exceptions\SyncTransportException;
 
 class SyncMasterData extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
-    protected $signature = 'sync:master-data {--reset : Reset timestamp sinkronisasi siswa (Full Sync)}';
+    protected $signature = 'sync:master-data
+                            {--reset : Buang penanda waktu sinkronisasi sehingga seluruh data ditarik ulang}
+                            {--force : Tarik walaupun aplikasi pusat melaporkan tidak ada perubahan}';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Sinkronisasi data Kelas (Rombel) dan Siswa dari aplikasi Manajemen Guru & Siswa';
+    protected $description = 'Tarik data Kelas (Rombel) dan Siswa dari aplikasi Manajemen Guru & Siswa';
 
-    /**
-     * Execute the console command.
-     */
-    public function handle(MasterDataSyncService $syncService)
+    public function handle(MasterDataSyncService $syncService): int
     {
-        $this->info('Memulai sinkronisasi Master Data...');
-
         if ($this->option('reset')) {
-            $this->warn('Opsi --reset diaktifkan. Timestamp Differential Sync akan dihapus.');
-            \Illuminate\Support\Facades\Cache::forget('last_sync_siswa');
+            $this->warn('--reset: penanda waktu dibuang, seluruh data akan ditarik ulang.');
+
+            foreach ([MasterDataSyncService::ROMBELS, MasterDataSyncService::SISWAS, 'provider'] as $resource) {
+                SyncState::forget($resource);
+            }
         }
+
+        $this->info('Menarik master data dari aplikasi pusat...');
 
         try {
-            $this->info('1. Menyinkronkan data Kelas (Rombel)...');
-            $rombelResult = $syncService->syncClasses();
-            $this->info("Berhasil! {$rombelResult['synced']} kelas diproses.");
+            $report = $syncService->syncAll(force: (bool) $this->option('force'));
+        } catch (SyncException $e) {
+            // Pesannya sudah menyebutkan tindakan yang perlu diambil.
+            $this->newLine();
+            $this->error($e->getMessage());
 
-            $this->info('2. Menyinkronkan data Siswa...');
-            $siswaResult = $syncService->syncStudents();
-            $this->info("Berhasil! {$siswaResult['synced']} siswa diproses.");
-
-            $this->info('Sinkronisasi Master Data selesai seluruhnya.');
-        } catch (\Exception $e) {
-            $this->error('Sinkronisasi Gagal: ' . $e->getMessage());
-            return 1;
+            return self::FAILURE;
         }
 
-        return 0;
+        $this->render($report);
+
+        return self::SUCCESS;
+    }
+
+    private function render(SyncReport $report): void
+    {
+        $data = $report->toArray();
+
+        $this->newLine();
+
+        foreach ($data['notes'] as $note) {
+            $this->line("  <fg=gray>•</> {$note}");
+        }
+
+        if ($data['skipped']) {
+            return;
+        }
+
+        $rows = [];
+
+        foreach ($data['resources'] as $resource => $stats) {
+            $rows[] = [
+                $resource,
+                $stats['created'],
+                $stats['updated'],
+                $stats['deleted'],
+                $stats['retained'],
+                $stats['skipped'],
+            ];
+        }
+
+        $this->table(['Resource', 'Baru', 'Diperbarui', 'Dihapus', 'Dipertahankan', 'Dilewati'], $rows);
+
+        // Bagian yang dilewati justru yang paling perlu dibaca: itulah data yang
+        // TIDAK masuk. Tanpa alasannya, "sinkronisasi berhasil" bisa berarti nol
+        // record tersimpan — persis yang terjadi saat kolom `nama` di pusat
+        // di-rename dan consumer ini diam-diam melewati seluruh siswa.
+        foreach ($data['resources'] as $resource => $stats) {
+            foreach ($stats['notes'] as $note) {
+                $this->line("  <fg=gray>[{$resource}] {$note}</>");
+            }
+
+            foreach ($stats['reasons'] as $reason => $detail) {
+                $this->warn("  [{$resource}] {$detail['count']}x {$reason}");
+
+                foreach ($detail['samples'] as $sample) {
+                    $this->line("      <fg=gray>- {$sample}</>");
+                }
+            }
+        }
     }
 }

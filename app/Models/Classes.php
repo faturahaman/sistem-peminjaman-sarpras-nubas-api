@@ -12,9 +12,10 @@ class Classes extends Model
 
     protected $table = 'classes';
 
-    protected $fillable = ['grade', 'major', 'rombel'];
+    protected $fillable = ['source_id', 'grade', 'major', 'rombel'];
 
     protected $casts = [
+        'source_id' => 'integer',
         'grade'  => 'integer',
         'rombel' => 'integer',
     ];

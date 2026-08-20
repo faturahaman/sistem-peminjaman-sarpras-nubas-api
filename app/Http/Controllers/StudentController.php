@@ -9,10 +9,18 @@ use Illuminate\Http\Request;
 
 class StudentController extends Controller
 {
+    /**
+     * Endpoint ini melayani dua pemakai: form peminjaman siswa (publik) dan
+     * halaman admin. Defaultnya hanya siswa aktif — siswa yang sudah lulus atau
+     * keluar tetap dikirim aplikasi pusat supaya statusnya diketahui, bukan
+     * supaya ia masih bisa meminjam. Admin meminta daftar utuh lewat
+     * `?include_inactive=1` untuk melihat status itu.
+     */
     public function index(Request $request)
     {
         $students = Student::with('class')
             ->when($request->class_id, fn ($q) => $q->where('class_id', $request->class_id))
+            ->unless($request->boolean('include_inactive'), fn ($q) => $q->active())
             ->get();
 
         return response()->json($students);

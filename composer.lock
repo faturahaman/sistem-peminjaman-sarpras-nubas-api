@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "6cb2a235920e76b1167de6757d035e93",
+    "content-hash": "2229bc3311581145898e1914bb9488bc",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -4057,6 +4057,35 @@
                 "source": "https://github.com/ramsey/uuid/tree/4.9.2"
             },
             "time": "2025-12-14T04:43:48+00:00"
+        },
+        {
+            "name": "sekolah/master-sync-client",
+            "version": "dev-main",
+            "dist": {
+                "type": "path",
+                "url": "../../master-sync-client",
+                "reference": "6951ca117ad3a70006ca61eb20686d078e808f83"
+            },
+            "require": {
+                "illuminate/database": "^11.0|^12.0|^13.0",
+                "illuminate/http": "^11.0|^12.0|^13.0",
+                "illuminate/support": "^11.0|^12.0|^13.0",
+                "nesbot/carbon": "^2.0|^3.0",
+                "php": "^8.3"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "Sekolah\\MasterSync\\": "src/"
+                }
+            },
+            "license": [
+                "proprietary"
+            ],
+            "description": "Klien sinkronisasi master data dari manajemen-guru-siswa: paginasi, kontrak meta, gerbang penghapusan ber-boundary, dan upsert idempoten.",
+            "transport-options": {
+                "relative": true
+            }
         },
         {
             "name": "simplesoftwareio/simple-qrcode",
@@ -10412,7 +10441,9 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {},
+    "stability-flags": {
+        "sekolah/master-sync-client": 20
+    },
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
