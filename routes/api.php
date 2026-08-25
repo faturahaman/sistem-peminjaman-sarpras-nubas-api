@@ -11,7 +11,22 @@ use Illuminate\Support\Facades\Route;
 
 // ── Public ────────────────────────────────────────────────────────────────────
 
-Route::post('login', [AuthController::class, 'login']);
+/*
+ * Batas yang jauh lebih ketat daripada 60/menit milik grup api: login adalah
+ * satu-satunya endpoint di sini yang menerima tebakan berulang sebagai
+ * lalu lintas yang sah-sah saja.
+ *
+ * Kuncinya per-IP, BUKAN email+IP seperti di management-nilai. Bedanya
+ * disengaja: di sana seluruh guru satu sekolah berbagi satu IP publik, jadi
+ * batas per-IP akan mengunci semuanya begitu satu orang salah ketik berulang.
+ * Aplikasi ini dipakai segelintir petugas sarpras, jadi batas per-IP masih
+ * wajar. Kalau kelak mereka saling mengunci, jalurnya sama seperti NL-H6:
+ * ubah kunci limiter `login` di AppServiceProvider jadi email+IP.
+ *
+ * Limiter BERNAMA, bukan `throttle:5,1` literal — lihat batasLajuLogin() di
+ * AppServiceProvider untuk alasannya (ember yang sama dengan throttle grup api).
+ */
+Route::post('login', [AuthController::class, 'login'])->middleware('throttle:login');
 
 // Scan endpoints are used by students (no login) — keep public
 Route::post('scan', [ScanController::class, 'borrowScan']);
